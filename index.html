@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
+  <title>Mobile City — Three.js</title>
+  <style>
+    html,body{height:100%;margin:0;overflow:hidden;background:#000}
+    #canvas-wrap{width:100%;height:100%;position:relative}
+    #block-desktop{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.85);color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;z-index:9999;text-align:center;padding:20px}
+    #ui{position:absolute;inset:0;pointer-events:none}
+    .left-joystick, .right-joystick{position:absolute;bottom:12%;width:40%;height:40%;pointer-events:auto}
+    .left-joystick{left:4%}
+    .right-joystick{right:4%}
+    #jump{position:absolute;right:8%;bottom:28%;width:64px;height:64px;border-radius:50%;background:rgba(255,255,255,0.08);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;color:#fff;font-size:18px;border:2px solid rgba(255,255,255,0.12);pointer-events:auto}
+    #hud{position:absolute;top:10px;left:10px;color:#fff;font-family:system-ui,Roboto;font-size:14px;pointer-events:none}
+    #loader{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font-family:system-ui,Roboto}
+  </style>
+</head>
+<body>
+  <div id="canvas-wrap"></div>
+  <div id="ui">
+    <div id="hud">Mobile City — Move with left joystick, look with right joystick</div>
+    <div class="left-joystick" id="left-joy"></div>
+    <div class="right-joystick" id="right-joy"></div>
+    <div id="jump">Jump</div>
+    <div id="loader">Loading city...</div>
+  </div>
+  <div id="block-desktop" style="display:none">
+    <div>
+      <h2>Mobile only</h2>
+      <p>This demo is designed for touch devices. Open this page on your phone or tablet.</p>
+    </div>
+  </div>
+
+  <!-- Three.js + GLTFLoader + NippleJS from CDN -->
+  <script src="https://unpkg.com/three@0.158.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/three@0.158.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script src="https://unpkg.com/nipplejs@0.9.0/dist/nipplejs.min.js"></script>
+
+  <script>
+  // --- Mobile-only gate ---
+  function isMobile() {
+    // Basic checks: touch support or coarse pointer
+    return ('ontouchstart' in window) || window.matchMedia('(pointer:coarse)').matches;
+  }
+  const block = document.getElementById('block-desktop');
+  if (!isMobile()) {
+    block.style.display = 'flex';
+  }
+
+  // --- Three.js scene ---
+  const container = document.getElementById('canvas-wrap');
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87ceeb);
+
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+  camera.position.set(0, 2, 5);
+
+  const renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  container.appendChild(renderer.domElement);
+
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1.0);
+  hemi.position.set(0, 50, 0); scene.add(hemi);
+  const dir = new THREE.DirectionalLight(0xffffff, 0.6);
+  dir.position.set(5,10,7); scene.add(dir);
+
+  // Simple ground for collision fallback
+  const groundMat = new THREE.MeshStandardMaterial({color:0x556b2f});
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(200,200), groundMat);
+  ground.rotation.x = -Math.PI/2; ground.position.y = 0; scene.add(ground);
+
+  // Player (a simple capsule-like object) and movement state
+  const player = new THREE.Object3D();
+  player.position.set(0,1,0);
+  scene.add(player);
+
+  // Attach camera to player for 3rd-person-ish view
+  const cameraPivot = new THREE.Object3D();
+  cameraPivot.position.set(0,1.4,0);
+  player.add(cameraPivot);
+  cameraPivot.add(camera);
+  camera.position.set(0,0,5); // behind the pivot
+
+  // Load the GLB city model (place full_gameready_city_buildings.glb next to this file)
+  const loader = new THREE.GLTFLoader();
+  const loaderElem = document.getElementById('loader');
+  loader.load('full_gameready_city_buildings.glb', gltf => {
+    const model = gltf.scene || gltf.scenes[0];
+    model.traverse(c=>{ if (c.isMesh) { c.castShadow = c.receiveShadow = true; } });
+    // Basic fit: scale down if huge
+    const box = new THREE.Box3().setFromObject(model);
+    const size = new THREE.Vector3(); box.getSize(size);
+    const maxDim = Math.max(size.x,size.y,size.z);
+    if (maxDim > 50) model.scale.setScalar(50 / maxDim);
+    model.position.y = 0; // make sure it rests on ground
+    scene.add(model);
+    loaderElem.style.display = 'none';
+  }, xhr => {
+    // progress
+    if (xhr && xhr.total) loaderElem.textContent = `Loading city... ${Math.floor((xhr.loaded/xhr.total)*100)}%`;
+  }, err => {
+    loaderElem.textContent = 'Failed to load city. Make sure full_gameready_city_buildings.glb is next to this file.';
+    console.error(err);
+  });
+
+  // --- NippleJS virtual sticks ---
+  const leftJoy = nipplejs.create({zone:document.getElementById('left-joy'), mode:'static', position:{left:'20%', bottom:'30%'}, size:140});
+  const rightJoy = nipplejs.create({zone:document.getElementById('right-joy'), mode:'static', position:{right:'20%', bottom:'30%'}, size:120});
+
+  // Movement state
+  let moveVec = new THREE.Vector3(0,0,0);
+  let yaw = 0; // player rotation around Y
+  let pitch = 0; // camera pitch
+
+  leftJoy.on('move', (evt, data) => {
+    if (!data || !data.vector) return;
+    // data.vector.x/y are -1..1
+    moveVec.set(data.vector.x, 0, -data.vector.y);
+  });
+  leftJoy.on('end', ()=>{ moveVec.set(0,0,0); });
+
+  rightJoy.on('move', (evt, data) => {
+    if (!data || !data.vector) return;
+    // We'll use a small sensitivity
+    const sens = 0.04;
+    yaw -= data.distance * Math.cos(data.angle.radian) * sens * 0.01;
+    pitch -= data.distance * Math.sin(data.angle.radian) * sens * 0.01;
+    // clamp pitch
+    pitch = Math.max(-0.6, Math.min(0.6, pitch));
+    cameraPivot.rotation.x = pitch;
+    player.rotation.y = yaw;
+  });
+
+  rightJoy.on('end', ()=>{});
+
+  // Jump button (very simple)
+  let verticalVel = 0;
+  const gravity = -9.8;
+  const jumpBtn = document.getElementById('jump');
+  jumpBtn.addEventListener('touchstart', (e)=>{ e.preventDefault(); if (Math.abs(verticalVel) < 0.01) verticalVel = 4; });
+
+  // Resize handling
+  window.addEventListener('resize', ()=>{
+    camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // Main loop
+  let last = performance.now();
+  function animate(t){
+    const now = t; const dt = Math.min((now - last)/1000, 0.05); last = now;
+
+    // Move player based on joystick, relative to player orientation
+    if (moveVec.lengthSq() > 0.0001) {
+      const forward = new THREE.Vector3(0,0,-1).applyQuaternion(player.quaternion);
+      forward.y = 0; forward.normalize();
+      const right = new THREE.Vector3(1,0,0).applyQuaternion(player.quaternion);
+      right.y = 0; right.normalize();
+      const speed = 3.2; // meters per second
+      const deltaMove = new THREE.Vector3();
+      deltaMove.addScaledVector(forward, moveVec.z * speed * dt);
+      deltaMove.addScaledVector(right, moveVec.x * speed * dt);
+      player.position.add(deltaMove);
+    }
+
+    // simple gravity & vertical motion
+    verticalVel += gravity * dt;
+    player.position.y += verticalVel * dt;
+    if (player.position.y <= 1) { player.position.y = 1; verticalVel = 0; }
+
+    // keep camera looking at pivot
+    renderer.render(scene, camera);
+    requestAnimationFrame(animate);
+  }
+  requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
